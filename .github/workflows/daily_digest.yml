@@ -1,0 +1,46 @@
+name: Daily News Hunter Evening Digest
+
+on:
+  schedule:
+    # 12:00 UTC = 19:00 giờ Việt Nam (UTC+7) mỗi ngày
+    - cron: '0 12 * * *'
+  workflow_dispatch:
+
+jobs:
+  send-digest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Hunt, edit, and send digest to Zalo
+        env:
+          AI_PROVIDER: ${{ secrets.AI_PROVIDER || 'gemini' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ secrets.GEMINI_MODEL || 'gemini-3.8-flash' }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ZALO_MODE: ${{ secrets.ZALO_MODE || 'bot' }}
+          ZALO_BOT_TOKEN: ${{ secrets.ZALO_BOT_TOKEN }}
+          ZALO_CHAT_ID: ${{ secrets.ZALO_CHAT_ID }}
+          ZALO_APP_ID: ${{ secrets.ZALO_APP_ID }}
+          ZALO_SECRET_KEY: ${{ secrets.ZALO_SECRET_KEY }}
+          ZALO_OA_ACCESS_TOKEN: ${{ secrets.ZALO_OA_ACCESS_TOKEN }}
+          ZALO_OA_REFRESH_TOKEN: ${{ secrets.ZALO_OA_REFRESH_TOKEN }}
+          ZALO_OA_USER_ID: ${{ secrets.ZALO_OA_USER_ID }}
+          TIMEZONE: Asia/Ho_Chi_Minh
+        run: python main.py --run-now
+
+      - name: Upload archived digest
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: daily-digest-archive
+          path: digests/
