@@ -145,8 +145,67 @@ def fetch_zalo_bot_chat_ids(bot_token: str, poll_timeout: int = 10) -> list[dict
     return chats
 
 
-def _send_via_zalo_bot(settings: Settings, chunks: list[str]) -> None:
-    if not settings.zalo_bot_token or not settings.zalo_chat_id:
+def poll_zalo_bot_updates(
+    bot_token: str,
+    offset: int | None = None,
+    poll_timeout: int = 20,
+) -> list[dict]:
+    """Lấy các cập nhật tin nhắn mới từ Zalo Bot Platform (long-polling)."""
+    if not bot_token:
+        raise ValueError("Thiếu ZALO_BOT_TOKEN trong file .env.")
+    url = f"https://bot-api.zaloplatforms.com/bot{bot_token}/getUpdates"
+    payload: dict = {"timeout": poll_timeout}
+    if offset is not None:
+        payload["offset"] = offset
+    data = _request_json(
+        url,
+        method="POST",
+        json_body=payload,
+        timeout=float(poll_timeout + 15),
+    )
+    if not data.get("ok"):
+        if data.get("error_code") == 408:
+            return []
+        raise RuntimeError(f"Zalo Bot getUpdates lỗi: {data}")
+    results = data.get("result") or []
+    if isinstance(results, dict):
+        return [results] if results else []
+    return list(results)
+
+
+def set_zalo_bot_webhook(bot_token: str, webhook_url: str, secret_token: str = "") -> dict:
+    """Đăng ký Webhook URL cho Zalo Bot Platform."""
+    if not bot_token:
+        raise ValueError("Thiếu ZALO_BOT_TOKEN.")
+    url = f"https://bot-api.zaloplatforms.com/bot{bot_token}/setWebhook"
+    body: dict[str, str] = {"url": webhook_url}
+    if secret_token:
+        body["secret_token"] = secret_token
+    data = _request_json(url, method="POST", json_body=body, timeout=20.0)
+    if not data.get("ok"):
+        raise RuntimeError(f"Đăng ký Webhook thất bại: {data}")
+    return data
+
+
+def delete_zalo_bot_webhook(bot_token: str) -> dict:
+    """Xóa Webhook để quay lại chế độ long-polling getUpdates."""
+    if not bot_token:
+        raise ValueError("Thiếu ZALO_BOT_TOKEN.")
+    url = f"https://bot-api.zaloplatforms.com/bot{bot_token}/deleteWebhook"
+    try:
+        return _request_json(url, method="POST", json_body={}, timeout=15.0)
+    except Exception:
+        return _request_json(
+            f"https://bot-api.zaloplatforms.com/bot{bot_token}/setWebhook",
+            method="POST",
+            json_body={"url": ""},
+            timeout=15.0,
+        )
+
+
+def _send_via_zalo_bot(settings: Settings, chunks: list[str], chat_id: str | None = None) -> None:
+    target_chat_id = (chat_id or settings.zalo_chat_id).strip()
+    if not settings.zalo_bot_token or not target_chat_id:
         raise ValueError("Thiếu ZALO_BOT_TOKEN hoặc ZALO_CHAT_ID trong cấu hình.")
 
     url = f"https://bot-api.zaloplatforms.com/bot{settings.zalo_bot_token}/sendMessage"
@@ -154,7 +213,7 @@ def _send_via_zalo_bot(settings: Settings, chunks: list[str]) -> None:
         data = _request_json(
             url,
             method="POST",
-            json_body={"chat_id": settings.zalo_chat_id, "text": chunk},
+            json_body={"chat_id": target_chat_id, "text": chunk},
             timeout=20.0,
         )
         if not data.get("ok", True):
@@ -162,6 +221,13 @@ def _send_via_zalo_bot(settings: Settings, chunks: list[str]) -> None:
         logger.info("Đã gửi Zalo Bot phần %d/%d thành công.", idx, len(chunks))
         if idx < len(chunks):
             time.sleep(1.0)
+
+
+def send_text_to_chat(settings: Settings, chat_id: str, text: str) -> int:
+    """Gửi tin nhắn phản hồi tới một chat_id cụ thể trên Zalo Bot."""
+    chunks = split_for_zalo(text)
+    _send_via_zalo_bot(settings, chunks, chat_id=chat_id)
+    return len(chunks)
 
 
 # ---------------------------------------------------------------------------

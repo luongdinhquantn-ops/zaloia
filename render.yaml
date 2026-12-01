@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: zaloia-news-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py --webhook --port $PORT
+    healthCheckPath: /
+    envVars:
+      - key: AI_PROVIDER
+        value: gemini
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+      - key: ZALO_MODE
+        value: bot
+      - key: TIMEZONE
+        value: Asia/Ho_Chi_Minh
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ZALO_BOT_TOKEN
+        sync: false
+      - key: ZALO_CHAT_ID
+        sync: false
