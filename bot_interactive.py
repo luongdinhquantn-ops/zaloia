@@ -1,0 +1,349 @@
+"""Bot Zalo tương tác 2 chiều: săn tin theo yêu cầu & trò chuyện hỏi đáp (100% Python stdlib)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import time
+from collections import deque
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from config import Settings, load_sources
+from hunter import StoryCluster, hunt_daily_news
+from journalist import (
+    call_gemini_chat,
+    compose_custom_digest,
+    format_clusters_context,
+    get_tz,
+)
+from zalo_sender import (
+    delete_zalo_bot_webhook,
+    fetch_zalo_bot_info,
+    poll_zalo_bot_updates,
+    send_text_to_chat,
+    set_zalo_bot_webhook,
+)
+
+logger = logging.getLogger(__name__)
+
+CHAT_SYSTEM_PROMPT = """Bạn là Trợ lý Tin tức AI thông minh trên Zalo của người dùng (kết hợp kiến thức của một Tổng Biên Tập báo chí sắc sảo và trợ lý cá nhân thân thiện).
+
+Quy tắc trả lời trên Zalo:
+1. Trả lời bằng tiếng Việt tự nhiên, súc tích, đi thẳng vào trọng tâm, dễ đọc trên màn hình điện thoại.
+2. KHÔNG dùng cú pháp Markdown phức tạp như `**...**`, `###`, hay bảng biểu `|---|` (vì Zalo hiển thị thô ký tự `**`). Dùng chữ IN HOA, gạch đầu dòng `•` hoặc `-`, và emoji vừa phải.
+3. Nếu ngữ cảnh có kèm danh sách tin tức vừa săn trong ngày, hãy dựa chính xác vào các tin tức đó để phân tích, giải thích sâu hơn, so sánh hoặc tóm tắt theo câu hỏi của người dùng.
+4. Nếu người dùng hỏi các vấn đề chung ngoài bản tin, hãy trả lời lịch sự, thông minh và hữu ích.
+5. Nếu người dùng muốn cập nhật tin mới nhất, nhắc nhẹ họ có thể nhắn bất kỳ lúc nào (ví dụ: "Lấy tin tức thế giới và Việt Nam hôm nay", "Tin công nghệ hôm nay", "Tin kinh tế mới nhất")."""
+
+NEWS_KEYWORDS = (
+    "tin tức",
+    "tin mới",
+    "tin nóng",
+    "bản tin",
+    "điểm tin",
+    "tổng hợp tin",
+    "đọc báo",
+    "săn tin",
+    "tin hôm nay",
+    "ngày hôm nay",
+    "tin thế giới",
+    "tin việt nam",
+    "tin kinh tế",
+    "tin công nghệ",
+    "tin tài chính",
+    "tin chứng khoán",
+    "lấy tin",
+    "xem tin",
+    "gửi tin",
+    "cập nhật tin",
+    "/news",
+    "/tin",
+)
+
+HELP_TEXT = (
+    "🤖 TRỢ LÝ TIN TỨC ZALO — HƯỚNG DẪN NHANH\n\n"
+    "Bạn có thể nhắn tự nhiên bất cứ lúc nào:\n"
+    "• \"Lấy cho tôi tin tức thế giới và Việt Nam ngày hôm nay\"\n"
+    "• \"Tin công nghệ & AI hôm nay có gì nổi bật?\"\n"
+    "• \"Tình hình kinh tế, tài chính hôm nay thế nào?\"\n\n"
+    "Sau khi nhận tin, bạn có thể hỏi tiếp ngay:\n"
+    "• \"Phân tích kỹ hơn tin số 2\"\n"
+    "• \"Tin này ảnh hưởng gì tới thị trường?\"\n"
+    "• Hoặc trò chuyện, hỏi đáp mọi chủ đề với mình!"
+)
+
+
+def is_news_request(text: str) -> bool:
+    """Nhận diện tin nhắn yêu cầu lấy/tổng hợp tin tức mới."""
+    low = text.strip().lower()
+    if not low:
+        return False
+    if any(kw in low for kw in NEWS_KEYWORDS):
+        return True
+    has_news_word = ("tin" in low or "báo" in low) and any(
+        t in low for t in ("hôm nay", "mới", "thế giới", "việt nam", "lấy", "gửi", "tổng hợp", "nóng")
+    )
+    return has_news_word
+
+
+def extract_message_fields(item: dict) -> tuple[str, str, str, int | None]:
+    """Trích xuất (chat_id, text, unique_msg_id, update_id) từ payload Zalo Bot."""
+    update_id = item.get("update_id")
+    msg = item.get("message") or item
+    chat = msg.get("chat") or {}
+    sender = msg.get("from") or {}
+    chat_id = str(chat.get("id") or sender.get("id") or "").strip()
+    text = str(msg.get("text") or "").strip()
+    msg_id = str(msg.get("message_id") or update_id or f"{chat_id}:{msg.get('date', '')}:{text[:30]}")
+    uid = int(update_id) if isinstance(update_id, int) else None
+    return chat_id, text, msg_id, uid
+
+
+class BotSessionManager:
+    """Quản lý phiên hội thoại, bộ nhớ tin tức và xử lý tin nhắn đến."""
+
+    def __init__(self, settings: Settings, cache_ttl_seconds: int = 1200) -> None:
+        self.settings = settings
+        self.cache_ttl_seconds = cache_ttl_seconds
+        self._lock = threading.Lock()
+        self._histories: dict[str, deque[dict]] = {}
+        self._cached_clusters: dict[str, list[StoryCluster]] | None = None
+        self._cached_at: float = 0.0
+        self._seen_msg_ids: deque[str] = deque(maxlen=500)
+        self._allow_all = os.getenv("ZALO_ALLOW_ALL", "").strip().lower() in ("1", "true", "yes")
+
+    def is_authorized(self, chat_id: str) -> bool:
+        if not chat_id:
+            return False
+        if self._allow_all or not self.settings.zalo_chat_id:
+            return True
+        allowed = {cid.strip() for cid in self.settings.zalo_chat_id.split(",") if cid.strip()}
+        return chat_id in allowed
+
+    def mark_seen_if_new(self, msg_id: str) -> bool:
+        with self._lock:
+            if msg_id in self._seen_msg_ids:
+                return False
+            self._seen_msg_ids.append(msg_id)
+            return True
+
+    def _get_or_hunt_clusters(self, force_refresh: bool = False) -> dict[str, list[StoryCluster]]:
+        now = time.time()
+        with self._lock:
+            if (
+                not force_refresh
+                and self._cached_clusters is not None
+                and (now - self._cached_at) < self.cache_ttl_seconds
+            ):
+                return self._cached_clusters
+
+        sources = load_sources(self.settings.sources_path)
+        clusters = hunt_daily_news(
+            sources=sources,
+            lookback_hours=self.settings.lookback_hours,
+            max_per_region=max(10, self.settings.max_articles_to_ai // 2),
+        )
+        with self._lock:
+            self._cached_clusters = clusters
+            self._cached_at = time.time()
+        return clusters
+
+    def _append_history(self, chat_id: str, role: str, text: str) -> None:
+        with self._lock:
+            hist = self._histories.setdefault(chat_id, deque(maxlen=12))
+            hist.append({"role": role, "parts": [{"text": text[:3500]}]})
+
+    def _get_history_snapshot(self, chat_id: str) -> list[dict]:
+        with self._lock:
+            hist = self._histories.get(chat_id)
+            return list(hist) if hist else []
+
+    def handle_incoming_item(self, item: dict) -> None:
+        """Xử lý một sự kiện tin nhắn từ Zalo (polling hoặc webhook)."""
+        chat_id, text, msg_id, _ = extract_message_fields(item)
+        if not chat_id or not text:
+            return
+        if not self.mark_seen_if_new(msg_id):
+            return
+        if not self.is_authorized(chat_id):
+            logger.warning("Bỏ qua tin nhắn từ chat_id chưa được cấp quyền: %s", chat_id)
+            return
+
+        logger.info("Nhận tin nhắn từ Zalo [%s]: %s", chat_id, text)
+        low = text.strip().lower()
+
+        if low in ("/start", "/help", "help", "hướng dẫn"):
+            send_text_to_chat(self.settings, chat_id, HELP_TEXT)
+            return
+
+        try:
+            if is_news_request(text):
+                send_text_to_chat(
+                    self.settings,
+                    chat_id,
+                    "⏳ Đang săn tin mới nhất từ các báo Việt Nam & Quốc tế cho bạn, chờ mình khoảng 15–20 giây nhé...",
+                )
+                clusters = self._get_or_hunt_clusters(force_refresh=True)
+                reply = compose_custom_digest(self.settings, clusters, text)
+            else:
+                reply = self._reply_conversational(chat_id, text)
+
+            self._append_history(chat_id, "user", text)
+            self._append_history(chat_id, "model", reply)
+            send_text_to_chat(self.settings, chat_id, reply)
+        except Exception as exc:
+            logger.exception("Lỗi khi xử lý tin nhắn Zalo: %s", exc)
+            try:
+                send_text_to_chat(
+                    self.settings,
+                    chat_id,
+                    f"⚠️ Xin lỗi, mình gặp sự cố tạm thời khi xử lý yêu cầu ({type(exc).__name__}). Bạn thử nhắn lại sau vài giây nhé!",
+                )
+            except Exception:
+                pass
+
+    def _reply_conversational(self, chat_id: str, text: str) -> str:
+        if not self.settings.gemini_api_key:
+            return (
+                "Hiện chưa cấu hình GEMINI_API_KEY để trò chuyện tự do. "
+                "Bạn có thể nhắn \"Lấy tin tức hôm nay\" để mình tổng hợp nhanh nhé!"
+            )
+
+        now_local = datetime.now(get_tz(self.settings.timezone))
+        system_prompt = (
+            f"{CHAT_SYSTEM_PROMPT}\n\n"
+            f"Thời gian hiện tại: {now_local.strftime('%H:%M ngày %d/%m/%Y')} (giờ Việt Nam)."
+        )
+        with self._lock:
+            cached = self._cached_clusters
+        if cached:
+            news_ctx = format_clusters_context(cached, max_items=10)
+            system_prompt += f"\n\nDỮ LIỆU TIN TỨC GẦN NHẤT ĐÃ SĂN TRONG PHIÊN:\n{news_ctx}"
+
+        contents = self._get_history_snapshot(chat_id)
+        contents.append({"role": "user", "parts": [{"text": text}]})
+        return call_gemini_chat(
+            settings=self.settings,
+            system_prompt=system_prompt,
+            contents=contents,
+            temperature=0.6,
+            max_output_tokens=2048,
+        )
+
+
+def run_polling_loop(
+    settings: Settings,
+    stop_event: threading.Event | None = None,
+) -> None:
+    """Chạy vòng lặp lắng nghe tin nhắn Zalo 24/7 bằng long-polling getUpdates."""
+    info = fetch_zalo_bot_info(settings.zalo_bot_token)
+    logger.info(
+        "Bot Zalo '%s' (@%s) đã sẵn sàng nhận tin nhắn 2 chiều! (Nhấn Ctrl+C để dừng)",
+        info.get("name", "Bot"),
+        info.get("username", ""),
+    )
+
+    # Đảm bảo không bị kẹt webhook cũ khi chạy chế độ polling
+    try:
+        delete_zalo_bot_webhook(settings.zalo_bot_token)
+    except Exception as exc:
+        logger.debug("Bỏ qua bước xóa webhook: %s", exc)
+
+    manager = BotSessionManager(settings)
+    offset: int | None = None
+
+    while stop_event is None or not stop_event.is_set():
+        try:
+            updates = poll_zalo_bot_updates(
+                settings.zalo_bot_token,
+                offset=offset,
+                poll_timeout=20,
+            )
+            for item in updates:
+                _, _, _, uid = extract_message_fields(item)
+                if uid is not None:
+                    offset = uid + 1
+                manager.handle_incoming_item(item)
+        except KeyboardInterrupt:
+            logger.info("Đã dừng Bot Zalo.")
+            break
+        except Exception as exc:
+            logger.warning("Lỗi tạm thời khi polling Zalo (%s), thử lại sau 5s...", exc)
+            if stop_event is not None:
+                stop_event.wait(5.0)
+            else:
+                time.sleep(5.0)
+
+
+def run_webhook_server(
+    settings: Settings,
+    host: str = "0.0.0.0",
+    port: int = 8080,
+    secret_token: str = "",
+) -> None:
+    """Chạy HTTP Webhook server (dành cho triển khai Cloud 24/7 như Render/Koyeb/VPS)."""
+    manager = BotSessionManager(settings)
+    expected_secret = secret_token or os.getenv("ZALO_WEBHOOK_SECRET", "").strip()
+
+    class ZaloWebhookHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:
+            logger.info("Webhook HTTP: " + format, *args)
+
+        def do_GET(self) -> None:
+            body = b'{"status":"ok","service":"daily-news-hunter-zalo-bot"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            if expected_secret:
+                got_secret = self.headers.get("X-Bot-Api-Secret-Token", "")
+                if got_secret != expected_secret:
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self.send_response(400)
+                self.end_headers()
+                return
+
+            # Trả HTTP 200 ngay lập tức để Zalo không timeout, xử lý AI ở luồng nền
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok":true}')
+
+            threading.Thread(
+                target=manager.handle_incoming_item,
+                args=(payload,),
+                daemon=True,
+            ).start()
+
+    server = ThreadingHTTPServer((host, port), ZaloWebhookHandler)
+    logger.info("Đang chạy Zalo Webhook Server tại http://%s:%d ...", host, port)
+
+    public_url = (os.getenv("WEBHOOK_URL", "").strip() or os.getenv("RENDER_EXTERNAL_URL", "").strip()).rstrip("/")
+    if public_url and settings.zalo_bot_token:
+        webhook_endpoint = f"{public_url}/webhook"
+        try:
+            set_zalo_bot_webhook(settings.zalo_bot_token, webhook_endpoint, secret_token=expected_secret)
+            logger.info("Đã tự động đăng ký Zalo Webhook tại: %s", webhook_endpoint)
+        except Exception as exc:
+            logger.warning("Không thể tự đăng ký Zalo Webhook (%s): %s", webhook_endpoint, exc)
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        logger.info("Đã dừng Webhook Server.")
+    finally:
+        server.server_close()

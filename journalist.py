@@ -84,7 +84,7 @@ def _format_clusters_for_prompt(clusters_by_region: dict[str, list[StoryCluster]
 
 
 def _discover_gemini_fallbacks(api_key: str, exclude_model: str) -> list[str]:
-    """Lấy danh sách model Gemini khả dụng từ API để dự phòng khi model chính quá tải 503."""
+    """Lấy danh sách model Gemini khả dụng từ API, ưu tiên các bản mới (3.x/4.x) trước."""
     url = "https://generativelanguage.googleapis.com/v1beta/models"
     req = urllib.request.Request(url, headers={"x-goog-api-key": api_key}, method="GET")
     try:
@@ -102,57 +102,79 @@ def _discover_gemini_fallbacks(api_key: str, exclude_model: str) -> list[str]:
             and name != exclude_model
             and "generateContent" in methods
             and "gemini" in name.lower()
-            and "embedding" not in name.lower()
-            and "tts" not in name.lower()
-            and "image" not in name.lower()
+            and not any(bad in name.lower() for bad in ("embedding", "tts", "image", "audio", "robotics"))
         ):
             candidates.append(name)
 
-    # Ưu tiên các bản flash / mới nhất trước
-    candidates.sort(key=lambda n: ("flash" not in n.lower(), n), reverse=False)
-    return candidates[:4]
+    def _priority(name: str) -> tuple[int, int, str]:
+        low = name.lower()
+        is_non_flash = 0 if "flash" in low else 1
+        # Ưu tiên thế hệ mới (4.x -> 3.x -> 2.5 -> cũ hơn)
+        if "gemini-4" in low:
+            gen_rank = 0
+        elif "gemini-3" in low:
+            gen_rank = 1
+        elif "gemini-2.5" in low:
+            gen_rank = 3
+        else:
+            gen_rank = 4
+        # Trong cùng thế hệ, ưu tiên bản không có -lite trước nếu không lỗi
+        lite_rank = 1 if "lite" in low else 0
+        return (is_non_flash, gen_rank, f"{lite_rank}_{name}")
+
+    candidates.sort(key=_priority)
+    return candidates[:5]
 
 
-def _call_gemini(settings: Settings, user_prompt: str) -> str:
+def call_gemini_chat(
+    settings: Settings,
+    system_prompt: str,
+    contents: list[dict],
+    temperature: float = 0.45,
+    max_output_tokens: int = 4096,
+) -> str:
+    """Gọi Gemini API với lịch sử hội thoại, tự động retry và chuyển model dự phòng."""
     headers = {
         "Content-Type": "application/json",
         "x-goog-api-key": settings.gemini_api_key,
     }
     payload = {
-        "system_instruction": {"parts": [{"text": EDITOR_SYSTEM_PROMPT}]},
-        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        "system_instruction": {"parts": [{"text": system_prompt}]},
+        "contents": contents,
         "generationConfig": {
-            "temperature": 0.45,
-            "maxOutputTokens": 4096,
+            "temperature": temperature,
+            "maxOutputTokens": max_output_tokens,
         },
     }
 
     models_to_try = [settings.gemini_model]
     last_err: Exception | None = None
 
-    # Thử model chính tối đa 3 lần khi gặp lỗi tạm thời (503/429/5xx), sau đó mới gọi model dự phòng
     tried_discovery = False
     idx = 0
     while idx < len(models_to_try):
         model_name = models_to_try[idx]
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
-        max_attempts = 3 if idx == 0 else 1
+        max_attempts = 2 if idx == 0 else 1
 
         for attempt in range(max_attempts):
             try:
-                data = _post_json(url, headers, payload, timeout=90.0)
+                data = _post_json(url, headers, payload, timeout=45.0)
                 candidates = data.get("candidates", [])
                 if not candidates:
                     raise RuntimeError(f"Gemini không trả về nội dung: {data}")
                 parts = candidates[0].get("content", {}).get("parts", [])
                 return "".join(p.get("text", "") for p in parts).strip()
-            except RuntimeError as exc:
+            except (RuntimeError, TimeoutError, urllib.error.URLError, OSError) as exc:
                 last_err = exc
                 msg = str(exc)
-                is_transient = any(code in msg for code in ("HTTP 503", "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 504"))
+                is_timeout = isinstance(exc, (TimeoutError, urllib.error.URLError, OSError)) or "timed out" in msg.lower()
+                is_transient = is_timeout or any(
+                    code in msg for code in ("HTTP 503", "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 504")
+                )
                 is_not_found = "HTTP 404" in msg
-                if is_transient and attempt + 1 < max_attempts:
-                    wait_sec = 4 * (attempt + 1)
+                if is_transient and not is_timeout and attempt + 1 < max_attempts:
+                    wait_sec = 4
                     logger.warning("Model %s đang quá tải (%s), tự thử lại sau %ds...", model_name, msg[:80], wait_sec)
                     time.sleep(wait_sec)
                     continue
@@ -160,12 +182,20 @@ def _call_gemini(settings: Settings, user_prompt: str) -> str:
                     tried_discovery = True
                     fallbacks = _discover_gemini_fallbacks(settings.gemini_api_key, settings.gemini_model)
                     if fallbacks:
-                        logger.warning("Chuyển sang danh sách model dự phòng: %s", fallbacks)
+                        logger.warning("Model %s gặp sự cố (%s) -> chuyển sang model dự phòng: %s", model_name, msg[:70], fallbacks)
                         models_to_try.extend(fallbacks)
                 break
         idx += 1
 
     raise last_err or RuntimeError("Không thể gọi Gemini API.")
+
+
+def _call_gemini(settings: Settings, user_prompt: str) -> str:
+    return call_gemini_chat(
+        settings=settings,
+        system_prompt=EDITOR_SYSTEM_PROMPT,
+        contents=[{"role": "user", "parts": [{"text": user_prompt}]}],
+    )
 
 
 def _call_openai_compatible(settings: Settings, user_prompt: str) -> str:
@@ -236,6 +266,48 @@ def compose_evening_digest(
         return _call_openai_compatible(settings, user_prompt)
 
     logger.warning("Chưa cấu hình GEMINI_API_KEY hoặc OPENAI_API_KEY — dùng chế độ tổng hợp nhanh.")
+    return _fallback_digest(clusters_by_region, date_str)
+
+
+def format_clusters_context(clusters_by_region: dict[str, list[StoryCluster]], max_items: int = 12) -> str:
+    """Rút gọn cụm tin để làm ngữ cảnh hỏi đáp cho Trợ lý Bot."""
+    lines: list[str] = []
+    for label, key in (("VIỆT NAM", "vietnam"), ("THẾ GIỚI", "world")):
+        lines.append(f"=== {label} ===")
+        for idx, cl in enumerate(clusters_by_region.get(key, [])[:max_items], start=1):
+            art = cl.lead
+            outlets = ", ".join(cl.related_outlets)
+            lines.append(
+                f"[{idx}] {art.title} ({outlets} | {art.category})\n"
+                f"Tóm tắt: {art.summary[:350]}\n"
+                f"Link: {art.link}"
+            )
+    return "\n".join(lines)
+
+
+def compose_custom_digest(
+    settings: Settings,
+    clusters_by_region: dict[str, list[StoryCluster]],
+    user_request: str,
+) -> str:
+    """Biên tập bản tin theo yêu cầu cụ thể của người dùng trên Zalo."""
+    now_local = datetime.now(get_tz(settings.timezone))
+    date_str = now_local.strftime("%d/%m/%Y")
+    raw_feed_text = _format_clusters_for_prompt(clusters_by_region)
+
+    user_prompt = (
+        f"Hôm nay là {date_str} ({now_local.strftime('%H:%M')} giờ Việt Nam).\n"
+        f"Người dùng vừa nhắn tin Zalo yêu cầu: \"{user_request}\"\n\n"
+        f"Dưới đây là các cụm tin mới nhất vừa săn được từ báo chí Việt Nam & Quốc tế trong {settings.lookback_hours}h qua:\n\n"
+        f"{raw_feed_text}\n\n"
+        f"Hãy tổng hợp và trả lời đúng trọng tâm yêu cầu của người dùng, trình bày gọn gàng, dễ đọc trên điện thoại Zalo (không dùng markdown `**` hay `###`, dùng emoji và IN HOA phân tầng, ghi rõ [Nguồn] và link chính). "
+        f"Nếu người dùng hỏi chung về tin thế giới và Việt Nam hôm nay, hãy chia rõ 2 mục 🇻🇳 VIỆT NAM và 🌍 THẾ GIỚI với những tin nóng nhất."
+    )
+
+    if settings.gemini_api_key:
+        return _call_gemini(settings, user_prompt)
+    if settings.openai_api_key:
+        return _call_openai_compatible(settings, user_prompt)
     return _fallback_digest(clusters_by_region, date_str)
 
 

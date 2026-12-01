@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox, scrolledtext
 
+from bot_interactive import run_polling_loop
 from config import load_settings, load_sources, save_env_value
 from hunter import hunt_daily_news
 from journalist import compose_evening_digest, get_tz, save_digest_archive
@@ -20,12 +21,13 @@ class NewsHunterApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Daily News Hunter — Nhà Báo AI & Tin Nóng Zalo")
-        self.root.geometry("920x680")
-        self.root.minsize(780, 560)
+        self.root.geometry("960x680")
+        self.root.minsize(820, 560)
         self.root.configure(bg="#f4f6f9")
 
         self.busy = False
         self.scheduler_running = False
+        self.bot_stop_event: threading.Event | None = None
         self.last_sent_date: str | None = None
         self.latest_html_path: Path | None = None
 
@@ -163,6 +165,20 @@ class NewsHunterApp:
             cursor="hand2",
         )
         self.btn_sched.pack(side="left", padx=(0, 8))
+
+        self.btn_bot = tk.Button(
+            btn_frame,
+            text="5. Bật Bot Chat 2 Chiều",
+            command=self._toggle_bot,
+            bg="#7c3aed",
+            fg="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            padx=12,
+            pady=8,
+            cursor="hand2",
+        )
+        self.btn_bot.pack(side="left", padx=(0, 8))
 
         self.btn_html = tk.Button(
             btn_frame,
@@ -378,6 +394,33 @@ class NewsHunterApp:
                 time.sleep(15)
 
         threading.Thread(target=_loop, daemon=True).start()
+
+    def _toggle_bot(self) -> None:
+        if self.bot_stop_event is not None and not self.bot_stop_event.is_set():
+            self.bot_stop_event.set()
+            self.bot_stop_event = None
+            self.btn_bot.config(text="5. Bật Bot Chat 2 Chiều", bg="#7c3aed")
+            self._log("Đã TẮT Bot Chat 2 Chiều.")
+            return
+
+        settings = load_settings()
+        if not settings.zalo_bot_token:
+            messagebox.showwarning("Thiếu ZALO_BOT_TOKEN", "Hãy cấu hình ZALO_BOT_TOKEN trước khi bật Bot!")
+            return
+
+        stop_evt = threading.Event()
+        self.bot_stop_event = stop_evt
+        self.btn_bot.config(text="5. BOT ĐANG CHẠY (Bấm tắt)", bg="#16a34a")
+        self._log("Đã BẬT Bot Chat 2 Chiều! Hãy nhắn tin vào Zalo cho Bot (ví dụ: 'Lấy cho tôi tin tức thế giới và Việt Nam ngày hôm nay').")
+
+        def _bot_worker() -> None:
+            try:
+                run_polling_loop(settings, stop_event=stop_evt)
+            except Exception as exc:
+                self._log(f"[Lỗi Bot 2 Chiều] {exc}")
+                self.root.after(0, lambda: self.btn_bot.config(text="5. Bật Bot Chat 2 Chiều", bg="#7c3aed"))
+
+        threading.Thread(target=_bot_worker, daemon=True).start()
 
     def _open_latest_html(self) -> None:
         settings = load_settings()

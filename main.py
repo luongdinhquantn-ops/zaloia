@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 import time
 from datetime import datetime
 
+from bot_interactive import run_polling_loop, run_webhook_server
 from config import load_settings, load_sources
 from hunter import hunt_daily_news
 from journalist import compose_evening_digest, get_tz, save_digest_archive
@@ -102,6 +104,9 @@ def main() -> int:
     group.add_argument("--dry-run", action="store_true", help="Chạy thử, lưu file và in ra màn hình (không gửi Zalo)")
     group.add_argument("--get-zalo-chat-id", action="store_true", help="Tìm ZALO_CHAT_ID từ tin nhắn gần nhất tới Zalo Bot")
     group.add_argument("--schedule", action="store_true", help="Chạy nền gửi tự động vào cuối ngày mỗi ngày")
+    group.add_argument("--bot", action="store_true", help="Chạy Bot Zalo tương tác 2 chiều (polling liên tục)")
+    group.add_argument("--webhook", action="store_true", help="Chạy Webhook Server cho Bot Zalo 2 chiều (Cloud 24/7)")
+    parser.add_argument("--port", type=int, default=int(os.getenv("PORT", "8080")), help="Cổng HTTP cho --webhook")
 
     args = parser.parse_args()
 
@@ -113,6 +118,10 @@ def main() -> int:
         run_pipeline(dry_run=False)
     elif args.schedule:
         start_scheduler()
+    elif args.bot:
+        run_polling_loop(load_settings())
+    elif args.webhook:
+        run_webhook_server(load_settings(), port=args.port)
 
     return 0
 
