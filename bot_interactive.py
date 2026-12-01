@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
 import threading
 import time
+import urllib.request
 from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -89,17 +91,61 @@ def is_news_request(text: str) -> bool:
     return has_news_word
 
 
-def extract_message_fields(item: dict) -> tuple[str, str, str, int | None]:
-    """Trích xuất (chat_id, text, unique_msg_id, update_id) từ payload Zalo Bot."""
-    update_id = item.get("update_id")
-    msg = item.get("message") or item
-    chat = msg.get("chat") or {}
-    sender = msg.get("from") or {}
+def extract_message_fields(item: dict) -> tuple[str, str, str, int | None, list[str]]:
+    """Trích xuất (chat_id, text, unique_msg_id, update_id, image_urls) từ payload Zalo Bot."""
+    payload = item.get("result") if isinstance(item.get("result"), dict) and "message" in item.get("result", {}) else item
+    update_id = payload.get("update_id")
+    msg = payload.get("message") if isinstance(payload.get("message"), dict) else payload
+    chat = msg.get("chat") or payload.get("chat") or {}
+    sender = msg.get("from") or payload.get("sender") or msg.get("sender") or {}
     chat_id = str(chat.get("id") or sender.get("id") or "").strip()
-    text = str(msg.get("text") or "").strip()
-    msg_id = str(msg.get("message_id") or update_id or f"{chat_id}:{msg.get('date', '')}:{text[:30]}")
+    text = str(msg.get("text") or msg.get("caption") or "").strip()
+    msg_id = str(
+        msg.get("message_id")
+        or msg.get("msg_id")
+        or update_id
+        or f"{chat_id}:{payload.get('timestamp', msg.get('date', ''))}:{text[:30]}"
+    )
     uid = int(update_id) if isinstance(update_id, int) else None
-    return chat_id, text, msg_id, uid
+
+    image_urls: list[str] = []
+    for att in msg.get("attachments") or []:
+        if not isinstance(att, dict):
+            continue
+        att_type = str(att.get("type") or "").lower()
+        att_payload = att.get("payload") if isinstance(att.get("payload"), dict) else att
+        url = str(att_payload.get("url") or att.get("url") or "").strip()
+        if url and (not att_type or att_type in ("image", "photo")):
+            image_urls.append(url)
+
+    for key in ("photo_url", "image_url", "url"):
+        val = str(msg.get(key) or "").strip()
+        if val and val not in image_urls:
+            image_urls.append(val)
+
+    return chat_id, text, msg_id, uid, image_urls
+
+
+def _download_image_as_part(url: str, max_bytes: int = 8 * 1024 * 1024) -> dict | None:
+    """Tải ảnh từ URL và chuyển sang định dạng inline_data cho Gemini Vision."""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "DailyNewsHunter/1.0"})
+        with urllib.request.urlopen(req, timeout=20.0) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            raw = resp.read(max_bytes + 1)
+        if not raw or len(raw) > max_bytes:
+            return None
+        if not ctype.startswith("image/"):
+            ctype = "image/jpeg"
+        return {
+            "inline_data": {
+                "mime_type": ctype,
+                "data": base64.b64encode(raw).decode("ascii"),
+            }
+        }
+    except Exception as exc:
+        logger.warning("Không tải được ảnh từ Zalo (%s): %s", url[:80], exc)
+        return None
 
 
 class BotSessionManager:
@@ -162,9 +208,10 @@ class BotSessionManager:
             return list(hist) if hist else []
 
     def handle_incoming_item(self, item: dict) -> None:
-        """Xử lý một sự kiện tin nhắn từ Zalo (polling hoặc webhook)."""
-        chat_id, text, msg_id, _ = extract_message_fields(item)
-        if not chat_id or not text:
+        """Xử lý một sự kiện tin nhắn (chữ hoặc hình ảnh) từ Zalo."""
+        chat_id, text, msg_id, _, image_urls = extract_message_fields(item)
+        if not chat_id or (not text and not image_urls):
+            logger.info("Bỏ qua payload không có chat_id hoặc nội dung: keys=%s", list(item.keys()))
             return
         if not self.mark_seen_if_new(msg_id):
             return
@@ -172,15 +219,23 @@ class BotSessionManager:
             logger.warning("Bỏ qua tin nhắn từ chat_id chưa được cấp quyền: %s", chat_id)
             return
 
-        logger.info("Nhận tin nhắn từ Zalo [%s]: %s", chat_id, text)
+        logger.info("Nhận tin nhắn từ Zalo [%s]: text=%r | images=%d", chat_id, text, len(image_urls))
         low = text.strip().lower()
 
-        if low in ("/start", "/help", "help", "hướng dẫn"):
+        if low in ("/start", "/help", "help", "hướng dẫn") and not image_urls:
             send_text_to_chat(self.settings, chat_id, HELP_TEXT)
             return
 
         try:
-            if is_news_request(text):
+            if image_urls:
+                send_text_to_chat(
+                    self.settings,
+                    chat_id,
+                    "🖼️ Đã nhận hình ảnh! Đang đọc nội dung và xử lý cho bạn, chờ vài giây nhé...",
+                )
+                reply = self._reply_with_images(chat_id, text, image_urls)
+                history_user_text = f"[Người dùng gửi {len(image_urls)} hình ảnh] {text or '(không có chú thích)'}"
+            elif is_news_request(text):
                 send_text_to_chat(
                     self.settings,
                     chat_id,
@@ -188,10 +243,12 @@ class BotSessionManager:
                 )
                 clusters = self._get_or_hunt_clusters(force_refresh=True)
                 reply = compose_custom_digest(self.settings, clusters, text)
+                history_user_text = text
             else:
                 reply = self._reply_conversational(chat_id, text)
+                history_user_text = text
 
-            self._append_history(chat_id, "user", text)
+            self._append_history(chat_id, "user", history_user_text)
             self._append_history(chat_id, "model", reply)
             send_text_to_chat(self.settings, chat_id, reply)
         except Exception as exc:
@@ -204,6 +261,41 @@ class BotSessionManager:
                 )
             except Exception:
                 pass
+
+    def _reply_with_images(self, chat_id: str, text: str, image_urls: list[str]) -> str:
+        if not self.settings.gemini_api_key:
+            return "Hiện chưa cấu hình GEMINI_API_KEY để đọc và phân tích hình ảnh."
+
+        parts: list[dict] = []
+        for url in image_urls[:3]:
+            part = _download_image_as_part(url)
+            if part is not None:
+                parts.append(part)
+
+        if not parts:
+            return "⚠️ Mình không tải được ảnh từ liên kết Zalo gửi về. Bạn thử gửi lại ảnh giúp mình nhé!"
+
+        prompt_text = text or (
+            "Hãy đọc kỹ toàn bộ nội dung trong hình ảnh này, tóm tắt chính xác thông tin quan trọng, "
+            "và nếu đây là ảnh lỗi/tài liệu/công việc, hãy giải thích nguyên nhân và hướng dẫn cách xử lý chi tiết bằng tiếng Việt."
+        )
+        parts.append({"text": prompt_text})
+
+        now_local = datetime.now(get_tz(self.settings.timezone))
+        system_prompt = (
+            f"{CHAT_SYSTEM_PROMPT}\n\n"
+            f"Thời gian hiện tại: {now_local.strftime('%H:%M ngày %d/%m/%Y')} (giờ Việt Nam). "
+            "Người dùng vừa gửi hình ảnh trực tiếp qua Zalo để nhờ bạn đọc và xử lý."
+        )
+        contents = self._get_history_snapshot(chat_id)
+        contents.append({"role": "user", "parts": parts})
+        return call_gemini_chat(
+            settings=self.settings,
+            system_prompt=system_prompt,
+            contents=contents,
+            temperature=0.4,
+            max_output_tokens=2048,
+        )
 
     def _reply_conversational(self, chat_id: str, text: str) -> str:
         if not self.settings.gemini_api_key:
@@ -263,7 +355,7 @@ def run_polling_loop(
                 poll_timeout=20,
             )
             for item in updates:
-                _, _, _, uid = extract_message_fields(item)
+                _, _, _, uid, _ = extract_message_fields(item)
                 if uid is not None:
                     offset = uid + 1
                 manager.handle_incoming_item(item)
@@ -286,11 +378,19 @@ def run_webhook_server(
 ) -> None:
     """Chạy HTTP Webhook server (dành cho triển khai Cloud 24/7 như Render/Koyeb/VPS)."""
     manager = BotSessionManager(settings)
-    expected_secret = secret_token or os.getenv("ZALO_WEBHOOK_SECRET", "").strip()
+    expected_secret = (
+        secret_token
+        or os.getenv("ZALO_WEBHOOK_SECRET", "").strip()
+        or "zaloia_webhook_secret_2026"
+    )
 
     class ZaloWebhookHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args) -> None:
             logger.info("Webhook HTTP: " + format, *args)
+
+        def do_HEAD(self) -> None:
+            self.send_response(200)
+            self.end_headers()
 
         def do_GET(self) -> None:
             body = b'{"status":"ok","service":"daily-news-hunter-zalo-bot"}'
