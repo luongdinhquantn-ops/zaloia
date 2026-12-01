@@ -8,6 +8,7 @@ import logging
 import os
 import threading
 import time
+import urllib.parse
 import urllib.request
 from collections import deque
 from datetime import datetime
@@ -126,8 +127,8 @@ def extract_message_fields(item: dict) -> tuple[str, str, str, int | None, list[
     return chat_id, text, msg_id, uid, image_urls
 
 
-def _download_image_as_part(url: str, max_bytes: int = 8 * 1024 * 1024) -> dict | None:
-    """Tải ảnh từ URL và chuyển sang định dạng inline_data cho Gemini Vision."""
+def _download_image_bytes(url: str, max_bytes: int = 8 * 1024 * 1024) -> tuple[str, bytes] | None:
+    """Tải ảnh từ URL, trả về (mime_type, raw_bytes)."""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "DailyNewsHunter/1.0"})
         with urllib.request.urlopen(req, timeout=20.0) as resp:
@@ -137,12 +138,7 @@ def _download_image_as_part(url: str, max_bytes: int = 8 * 1024 * 1024) -> dict 
             return None
         if not ctype.startswith("image/"):
             ctype = "image/jpeg"
-        return {
-            "inline_data": {
-                "mime_type": ctype,
-                "data": base64.b64encode(raw).decode("ascii"),
-            }
-        }
+        return ctype, raw
     except Exception as exc:
         logger.warning("Không tải được ảnh từ Zalo (%s): %s", url[:80], exc)
         return None
@@ -160,6 +156,25 @@ class BotSessionManager:
         self._cached_at: float = 0.0
         self._seen_msg_ids: deque[str] = deque(maxlen=500)
         self._allow_all = os.getenv("ZALO_ALLOW_ALL", "").strip().lower() in ("1", "true", "yes")
+        self._latest_image: dict | None = None
+
+    def get_latest_image(self, include_data: bool = False) -> dict | None:
+        with self._lock:
+            if not self._latest_image:
+                return None
+            if include_data:
+                return dict(self._latest_image)
+            return {k: v for k, v in self._latest_image.items() if k != "data"}
+
+    def _save_latest_image(self, msg_id: str, mime_type: str, raw: bytes, caption: str) -> None:
+        with self._lock:
+            self._latest_image = {
+                "id": msg_id,
+                "mime_type": mime_type,
+                "caption": caption,
+                "timestamp": int(time.time()),
+                "data": raw,
+            }
 
     def is_authorized(self, chat_id: str) -> bool:
         if not chat_id:
@@ -233,7 +248,7 @@ class BotSessionManager:
                     chat_id,
                     "🖼️ Đã nhận hình ảnh! Đang đọc nội dung và xử lý cho bạn, chờ vài giây nhé...",
                 )
-                reply = self._reply_with_images(chat_id, text, image_urls)
+                reply = self._reply_with_images(chat_id, msg_id, text, image_urls)
                 history_user_text = f"[Người dùng gửi {len(image_urls)} hình ảnh] {text or '(không có chú thích)'}"
             elif is_news_request(text):
                 send_text_to_chat(
@@ -262,18 +277,28 @@ class BotSessionManager:
             except Exception:
                 pass
 
-    def _reply_with_images(self, chat_id: str, text: str, image_urls: list[str]) -> str:
-        if not self.settings.gemini_api_key:
-            return "Hiện chưa cấu hình GEMINI_API_KEY để đọc và phân tích hình ảnh."
-
+    def _reply_with_images(self, chat_id: str, msg_id: str, text: str, image_urls: list[str]) -> str:
         parts: list[dict] = []
-        for url in image_urls[:3]:
-            part = _download_image_as_part(url)
-            if part is not None:
-                parts.append(part)
+        for idx, url in enumerate(image_urls[:3]):
+            downloaded = _download_image_bytes(url)
+            if downloaded is not None:
+                mime_type, raw_bytes = downloaded
+                if idx == 0:
+                    self._save_latest_image(msg_id, mime_type, raw_bytes, text)
+                parts.append(
+                    {
+                        "inline_data": {
+                            "mime_type": mime_type,
+                            "data": base64.b64encode(raw_bytes).decode("ascii"),
+                        }
+                    }
+                )
 
         if not parts:
             return "⚠️ Mình không tải được ảnh từ liên kết Zalo gửi về. Bạn thử gửi lại ảnh giúp mình nhé!"
+
+        if not self.settings.gemini_api_key:
+            return "✅ Đã lưu ảnh vào hộp thư chung Antigravity (chưa cấu hình GEMINI_API_KEY để phân tích ngay)."
 
         prompt_text = text or (
             "Hãy đọc kỹ toàn bộ nội dung trong hình ảnh này, tóm tắt chính xác thông tin quan trọng, "
@@ -392,7 +417,48 @@ def run_webhook_server(
             self.send_response(200)
             self.end_headers()
 
+        def _is_authorized_get(self, parsed_query: dict[str, list[str]]) -> bool:
+            if not expected_secret:
+                return True
+            hdr = self.headers.get("X-Bot-Api-Secret-Token", "")
+            q_tok = (parsed_query.get("token") or [""])[0]
+            return hdr == expected_secret or q_tok == expected_secret
+
         def do_GET(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path in ("/latest-image", "/latest-image/meta"):
+                query = urllib.parse.parse_qs(parsed.query)
+                if not self._is_authorized_get(query):
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                if parsed.path == "/latest-image/meta":
+                    meta = manager.get_latest_image(include_data=False)
+                    if not meta:
+                        self.send_response(404)
+                        self.end_headers()
+                        return
+                    body = json.dumps(meta, ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
+                item = manager.get_latest_image(include_data=True)
+                if not item:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                raw_img = item["data"]
+                self.send_response(200)
+                self.send_header("Content-Type", item["mime_type"])
+                self.send_header("Content-Length", str(len(raw_img)))
+                self.end_headers()
+                self.wfile.write(raw_img)
+                return
+
             body = b'{"status":"ok","service":"daily-news-hunter-zalo-bot"}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
