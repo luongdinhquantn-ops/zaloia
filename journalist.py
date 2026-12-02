@@ -42,6 +42,8 @@ Lời mở đầu (2–3 câu đúc kết "nhịp đập" lớn nhất của th�
 
 🌍 THẾ GIỚI CHUYỂN ĐỘNG (3–5 tin nổi bật về địa chính trị, kinh tế toàn cầu, công nghệ & AI)
 
+📱 XU HƯỚNG MẠNG XÃ HỘI & DƯ LUẬN (2–3 chủ đề đang được tìm kiếm bùng nổ trên Google Trends hoặc bàn luận sôi nổi nhất)
+
 🔎 GÓC NHÌN DƯỚI DÒNG CHẢY (1–2 xu hướng hoặc tin quan trọng nhưng ít ồn ào mà người tinh ý nên để tâm)
 
 💬 CON SỐ / DẤU ẤN TRONG NGÀY (1 câu chốt cô đọng khép lại bản tin).

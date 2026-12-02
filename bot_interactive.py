@@ -62,8 +62,19 @@ NEWS_KEYWORDS = (
     "xem tin",
     "gửi tin",
     "cập nhật tin",
+    "trend",
+    "xu hướng",
+    "viral",
+    "mạng xã hội",
+    "bàn tán",
+    "bình luận",
+    "dư luận",
+    "hot nhất",
+    "tiktok",
+    "facebook",
     "/news",
     "/tin",
+    "/trend",
 )
 
 HELP_TEXT = (

@@ -184,14 +184,35 @@ def _parse_feed_xml(xml_text: str) -> list[dict]:
                     "published": _child_text(entry, ("published", "updated")),
                 }
             )
-    else:  # RSS 2.0 / RDF
+    else:  # RSS 2.0 / RDF / Google Trends RSS
         for elem in root.iter():
             if _local_name(elem.tag) == "item":
+                title = _child_text(elem, ("title",))
+                link = _child_text(elem, ("link", "guid"))
+                summary = _child_text(elem, ("description", "summary", "encoded"))
+
+                # Hỗ trợ Google Trends RSS (<ht:approx_traffic>, <ht:news_item>)
+                traffic = _child_text(elem, ("approx_traffic",))
+                trend_notes: list[str] = []
+                if traffic:
+                    trend_notes.append(f"Lượng tìm kiếm bùng nổ: {traffic}")
+                for child in elem:
+                    if _local_name(child.tag) == "news_item":
+                        n_title = _child_text(child, ("news_item_title",))
+                        n_src = _child_text(child, ("news_item_source",))
+                        n_url = _child_text(child, ("news_item_url",))
+                        if n_title:
+                            trend_notes.append(f"{n_title} ({n_src})" if n_src else n_title)
+                        if n_url and (not link or "trends.google.com" in link):
+                            link = n_url
+                if trend_notes:
+                    summary = " | ".join(trend_notes) + (f" — {summary}" if summary else "")
+
                 items.append(
                     {
-                        "title": _child_text(elem, ("title",)),
-                        "link": _child_text(elem, ("link", "guid")),
-                        "summary": _child_text(elem, ("description", "summary", "encoded")),
+                        "title": title,
+                        "link": link,
+                        "summary": summary,
                         "published": _child_text(elem, ("pubdate", "date", "published", "updated")),
                     }
                 )

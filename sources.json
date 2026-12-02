@@ -69,6 +69,34 @@
       "category": "Việt Nam - Tổng hợp",
       "url": "https://news.google.com/rss?hl=vi&gl=VN&ceid=VN:vi",
       "weight": 1.35
+    },
+    {
+      "name": "Google Trends Việt Nam - Xu hướng tìm kiếm",
+      "outlet": "Google Trends VN",
+      "category": "Xu hướng MXH & Dư luận VN",
+      "url": "https://trends.google.com/trending/rss?geo=VN",
+      "weight": 1.4
+    },
+    {
+      "name": "VnExpress - Ý kiến & Thảo luận",
+      "outlet": "VnExpress",
+      "category": "Xu hướng MXH & Dư luận VN",
+      "url": "https://vnexpress.net/rss/y-kien.rss",
+      "weight": 1.15
+    },
+    {
+      "name": "VnExpress - Giải trí & Viral",
+      "outlet": "VnExpress",
+      "category": "Xu hướng MXH & Dư luận VN",
+      "url": "https://vnexpress.net/rss/giai-tri.rss",
+      "weight": 1.1
+    },
+    {
+      "name": "Tuổi Trẻ - Bạn đọc & Cộng đồng",
+      "outlet": "Tuổi Trẻ",
+      "category": "Xu hướng MXH & Dư luận VN",
+      "url": "https://tuoitre.vn/rss/ban-doc-lam-bao.rss",
+      "weight": 1.15
     }
   ],
   "world": [
@@ -148,6 +176,13 @@
       "category": "Công nghệ & AI",
       "url": "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-US&gl=US&ceid=US:en",
       "weight": 1.25
+    },
+    {
+      "name": "Google Trends Global - Trending Now",
+      "outlet": "Google Trends US/Global",
+      "category": "Xu hướng MXH Thế giới",
+      "url": "https://trends.google.com/trending/rss?geo=US",
+      "weight": 1.3
     }
   ]
 }
