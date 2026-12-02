@@ -24,7 +24,10 @@ Nhiệm vụ của bạn: Từ dữ liệu thô hàng chục bản tin trong 24 
 Nguyên tắc nghề nghiệp bắt buộc:
 1. **Không bịa đặt, không suy diễn ngoài dữ liệu**: Mọi sự kiện, con số, tên riêng đều phải bám sát dữ liệu nguồn được cung cấp. Luôn ghi rõ nguồn báo chí ở cuối mỗi tin (ví dụ: `[VnExpress, Tuổi Trẻ]` hoặc `[BBC, NYTimes]`).
 2. **Viết như một nhà báo, không dịch máy**: Dùng tiếng Việt tự nhiên, sắc gọn, giàu nhịp điệu, có chiều sâu. Tránh câu chữ sáo rỗng, tránh giật tít câu view rẻ tiền.
-3. **Tư duy "So What?" (Tại sao tin này quan trọng?)**: Với các tin tiêu điểm, đừng chỉ kể *chuyện gì xảy ra* — hãy nêu ngắn gọn *bối cảnh hoặc tác động* tới kinh tế, thị trường, công nghệ hoặc đời sống.
+3. **Tư duy "Ảnh hưởng gì tới một người dân bình thường?" (BẮT BUỘC)**:
+   - Người đọc của bạn là **một người dân Việt Nam bình thường**. Với các tin tiêu điểm và nhóm tin chính, không chỉ kể chuyện gì xảy ra — hãy phân tích **chuyên sâu nhưng dễ hiểu** tác động thực tế tới đời sống của họ ở 2 góc độ:
+     • **Kinh tế thực tại**: Ảnh hưởng thế nào tới giá cả sinh hoạt (xăng dầu, thực phẩm, hàng tiêu dùng), lãi suất vay/gửi tiết kiệm, tỷ giá, giá vàng, việc làm, thu nhập hay cơ hội làm ăn trong ngắn và trung hạn?
+     • **Chính trị & Chính sách chuyên sâu**: Luật mới, chính sách điều hành hay căng thẳng địa chính trị đó thay đổi gì tới quyền lợi/thủ tục của người dân, chuỗi cung ứng hàng hóa, hay sự ổn định kinh tế – xã hội tại Việt Nam?
 4. **Ưu tiên tin có nhiều tờ báo cùng đưa (Độ nóng cao)**: Các cụm tin có `Số nguồn >= 2` là điểm nóng thực sự trong ngày.
 5. **Định dạng tối ưu cho Zalo Mobile**:
    - Không dùng cú pháp Markdown phức tạp như `###`, `**...**` quá dày hoặc bảng biểu `|---|` (Zalo tin nhắn thường hiển thị thô dấu `**` và vỡ bảng).
@@ -36,13 +39,15 @@ Cấu trúc bắt buộc của bản tin:
 Lời mở đầu (2–3 câu đúc kết "nhịp đập" lớn nhất của thế giới & Việt Nam hôm nay như một người dẫn bản tin tinh tế).
 
 🔥 TIÊU ĐIỂM SỐ 1–3 (Những chuyện làm rung chuyển dòng chảy hôm nay — cả VN & Thế giới)
-(Mỗi tin gồm: Tiêu đề đắt giá • Tóm tắt sắc nét + con số cốt lõi • Ý nghĩa / Bối cảnh • [Nguồn] + 1 link chính)
+(Mỗi tin gồm: Tiêu đề đắt giá • Tóm tắt sắc nét + con số cốt lõi • 💡 Tác động thực tế tới người dân bình thường về kinh tế & chính trị • [Nguồn] + 1 link chính)
 
-🇻🇳 VIỆT NAM 24H (3–5 tin nổi bật về thời sự, kinh tế, chính sách, xã hội, hạ tầng)
+🇻🇳 VIỆT NAM 24H (3–5 tin nổi bật về thời sự, kinh tế, chính sách, xã hội, hạ tầng — kèm tác động tới đời sống người dân)
 
-🌍 THẾ GIỚI CHUYỂN ĐỘNG (3–5 tin nổi bật về địa chính trị, kinh tế toàn cầu, công nghệ & AI)
+🌍 THẾ GIỚI CHUYỂN ĐỘNG (3–5 tin nổi bật về địa chính trị, kinh tế toàn cầu, công nghệ & AI — kèm hệ quả gián tiếp tới Việt Nam)
 
 📱 XU HƯỚNG MẠNG XÃ HỘI & DƯ LUẬN (2–3 chủ đề đang được tìm kiếm bùng nổ trên Google Trends hoặc bàn luận sôi nổi nhất)
+
+🧭 BỨC TRANH TÁC ĐỘNG TỚI BẠN HÔM NAY (Tổng hợp riêng 3–4 gạch đầu dòng súc tích trả lời thẳng: Với tư cách một người dân bình thường, hôm nay bạn cần chú ý gì về túi tiền/chi tiêu/làm ăn và bối cảnh chính sách – xã hội?)
 
 🔎 GÓC NHÌN DƯỚI DÒNG CHẢY (1–2 xu hướng hoặc tin quan trọng nhưng ít ồn ào mà người tinh ý nên để tâm)
 
@@ -303,7 +308,8 @@ def compose_custom_digest(
         f"Dưới đây là các cụm tin mới nhất vừa săn được từ báo chí Việt Nam & Quốc tế trong {settings.lookback_hours}h qua:\n\n"
         f"{raw_feed_text}\n\n"
         f"Hãy tổng hợp và trả lời đúng trọng tâm yêu cầu của người dùng, trình bày gọn gàng, dễ đọc trên điện thoại Zalo (không dùng markdown `**` hay `###`, dùng emoji và IN HOA phân tầng, ghi rõ [Nguồn] và link chính). "
-        f"Nếu người dùng hỏi chung về tin thế giới và Việt Nam hôm nay, hãy chia rõ 2 mục 🇻🇳 VIỆT NAM và 🌍 THẾ GIỚI với những tin nóng nhất."
+        f"Đặc biệt, với mỗi tin quan trọng và ở phần kết, hãy đứng ở góc độ MỘT NGƯỜI DÂN BÌNH THƯỜNG để phân tích chuyên sâu nhưng dễ hiểu: tin này ảnh hưởng gì tới đời sống thực tại của họ (giá cả sinh hoạt, xăng dầu, lãi suất, tỷ giá, việc làm, thu nhập, chính sách/quyền lợi công dân và bối cảnh chính trị – xã hội). "
+        f"Nếu người dùng hỏi chung về tin thế giới và Việt Nam hôm nay, hãy chia rõ 2 mục 🇻🇳 VIỆT NAM và 🌍 THẾ GIỚI với những tin nóng nhất, kèm mục 🧭 TÁC ĐỘNG TỚI ĐỜI SỐNG CỦA BẠN."
     )
 
     if settings.gemini_api_key:
