@@ -3,7 +3,7 @@ name: Daily News Hunter Evening Digest
 on:
   schedule:
     # 12:00 UTC = 19:00 giờ Việt Nam (UTC+7) mỗi ngày
-    - cron: '0 12 * * *'
+    - cron: '0 1,12 * * *'
   workflow_dispatch:
 
 jobs:
@@ -19,11 +19,11 @@ jobs:
           python-version: '3.12'
       - name: Hunt, edit, and send digest to Zalo
         env:
-          AI_PROVIDER: ${{ secrets.AI_PROVIDER || 'gemini' }}
+        gemini : ${{ secrets.AI_PROVIDER || 'gemini' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: ${{ secrets.GEMINI_MODEL || 'gemini-3.8-flash' }}
+        gemini-3.8-flash: ${{ secrets.GEMINI_MODEL || 'gemini-3.8-flash' }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ZALO_MODE: ${{ secrets.ZALO_MODE || 'bot' }}
+     bot : ${{ secrets.ZALO_MODE || 'bot' }}
           ZALO_BOT_TOKEN: ${{ secrets.ZALO_BOT_TOKEN }}
           ZALO_CHAT_ID: ${{ secrets.ZALO_CHAT_ID }}
           ZALO_APP_ID: ${{ secrets.ZALO_APP_ID }}
