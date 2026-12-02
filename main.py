@@ -13,6 +13,7 @@ from bot_interactive import run_polling_loop, run_webhook_server
 from config import load_settings, load_sources
 from hunter import hunt_daily_news
 from journalist import compose_evening_digest, get_tz, save_digest_archive
+from stock_watcher import collect_watchlist_report, format_watchlist_for_prompt
 from zalo_sender import fetch_zalo_bot_chat_ids, fetch_zalo_bot_info, send_digest_to_zalo
 
 logging.basicConfig(
@@ -39,7 +40,14 @@ def run_pipeline(dry_run: bool = False) -> tuple[str, str, str]:
         len(clusters["world"]),
     )
 
-    digest_text = compose_evening_digest(settings, clusters)
+    stock_report_text = ""
+    try:
+        stock_report = collect_watchlist_report()
+        stock_report_text = format_watchlist_for_prompt(stock_report)
+    except Exception as exc:
+        logger.warning("Không lấy được dữ liệu cổ phiếu theo dõi: %s", exc)
+
+    digest_text = compose_evening_digest(settings, clusters, stock_report_text=stock_report_text)
     md_path, html_path = save_digest_archive(digest_text, settings.digests_dir, settings.timezone)
     logger.info("Đã lưu bản tin tại:\n  - Markdown: %s\n  - Báo HTML: %s", md_path, html_path)
 

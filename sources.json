@@ -64,6 +64,13 @@
       "weight": 1.1
     },
     {
+      "name": "CafeF - Thị trường chứng khoán",
+      "outlet": "CafeF",
+      "category": "Chứng khoán",
+      "url": "https://cafef.vn/thi-truong-chung-khoan.rss",
+      "weight": 1.25
+    },
+    {
       "name": "Google News Việt Nam - Tin hàng đầu",
       "outlet": "Tổng hợp VN (VTV, CafeF, VietNamNet, Lao Động...)",
       "category": "Việt Nam - Tổng hợp",

@@ -47,6 +47,8 @@ Lời mở đầu (2–3 câu đúc kết "nhịp đập" lớn nhất của th�
 
 📱 XU HƯỚNG MẠNG XÃ HỘI & DƯ LUẬN (2–3 chủ đề đang được tìm kiếm bùng nổ trên Google Trends hoặc bàn luận sôi nổi nhất)
 
+📈 DANH MỤC CỦA BẠN (VEA, SCS, HPG) & CHỨNG KHOÁN (Nếu có dữ liệu đính kèm: báo cáo ngắn gọn giá/biến động %, tin tức mới nhất từng mã VEA, SCS, HPG và biến động lớn của VN-Index; tuyệt đối không bịa số liệu giá nếu nguồn ghi chưa lấy được)
+
 🧭 BỨC TRANH TÁC ĐỘNG TỚI BẠN HÔM NAY (Tổng hợp riêng 3–4 gạch đầu dòng súc tích trả lời thẳng: Với tư cách một người dân bình thường, hôm nay bạn cần chú ý gì về túi tiền/chi tiêu/làm ăn và bối cảnh chính sách – xã hội?)
 
 🔎 GÓC NHÌN DƯỚI DÒNG CHẢY (1–2 xu hướng hoặc tin quan trọng nhưng ít ồn ào mà người tinh ý nên để tâm)
@@ -246,18 +248,21 @@ def _fallback_digest(clusters_by_region: dict[str, list[StoryCluster]], date_str
 def compose_evening_digest(
     settings: Settings,
     clusters_by_region: dict[str, list[StoryCluster]],
+    stock_report_text: str = "",
 ) -> str:
     """Biên tập bản tin cuối ngày bằng AI (hoặc fallback nếu chưa có key)."""
     now_local = datetime.now(get_tz(settings.timezone))
     date_str = now_local.strftime("%d/%m/%Y")
 
     raw_feed_text = _format_clusters_for_prompt(clusters_by_region)
+    stock_block = f"\n\n{stock_report_text}\n" if stock_report_text else ""
     user_prompt = (
         f"Hôm nay là {date_str} ({now_local.strftime('%H:%M')} giờ Việt Nam).\n"
         f"Các chủ đề người đọc đặc biệt quan tâm: {settings.priority_topics}.\n\n"
         f"Dưới đây là các cụm tin đã được hệ thống săn tin quét và xếp hạng độ nóng trong 24h qua:\n\n"
-        f"{raw_feed_text}\n\n"
-        f"Hãy biên tập bản tin cuối ngày hoàn chỉnh theo đúng chuẩn mực báo chí."
+        f"{raw_feed_text}"
+        f"{stock_block}\n\n"
+        f"Hãy biên tập bản tin hoàn chỉnh theo đúng chuẩn mực báo chí (nhớ đưa đủ mục theo dõi cổ phiếu VEA, SCS, HPG & VN-Index nếu có dữ liệu đính kèm)."
     )
 
     if settings.ai_provider == "gemini" and settings.gemini_api_key:
@@ -296,17 +301,20 @@ def compose_custom_digest(
     settings: Settings,
     clusters_by_region: dict[str, list[StoryCluster]],
     user_request: str,
+    stock_report_text: str = "",
 ) -> str:
     """Biên tập bản tin theo yêu cầu cụ thể của người dùng trên Zalo."""
     now_local = datetime.now(get_tz(settings.timezone))
     date_str = now_local.strftime("%d/%m/%Y")
     raw_feed_text = _format_clusters_for_prompt(clusters_by_region)
+    stock_block = f"\n\n{stock_report_text}\n" if stock_report_text else ""
 
     user_prompt = (
         f"Hôm nay là {date_str} ({now_local.strftime('%H:%M')} giờ Việt Nam).\n"
         f"Người dùng vừa nhắn tin Zalo yêu cầu: \"{user_request}\"\n\n"
         f"Dưới đây là các cụm tin mới nhất vừa săn được từ báo chí Việt Nam & Quốc tế trong {settings.lookback_hours}h qua:\n\n"
-        f"{raw_feed_text}\n\n"
+        f"{raw_feed_text}"
+        f"{stock_block}\n\n"
         f"Hãy tổng hợp và trả lời đúng trọng tâm yêu cầu của người dùng, trình bày gọn gàng, dễ đọc trên điện thoại Zalo (không dùng markdown `**` hay `###`, dùng emoji và IN HOA phân tầng, ghi rõ [Nguồn] và link chính). "
         f"Đặc biệt, với mỗi tin quan trọng và ở phần kết, hãy đứng ở góc độ MỘT NGƯỜI DÂN BÌNH THƯỜNG để phân tích chuyên sâu nhưng dễ hiểu: tin này ảnh hưởng gì tới đời sống thực tại của họ (giá cả sinh hoạt, xăng dầu, lãi suất, tỷ giá, việc làm, thu nhập, chính sách/quyền lợi công dân và bối cảnh chính trị – xã hội). "
         f"Nếu người dùng hỏi chung về tin thế giới và Việt Nam hôm nay, hãy chia rõ 2 mục 🇻🇳 VIỆT NAM và 🌍 THẾ GIỚI với những tin nóng nhất, kèm mục 🧭 TÁC ĐỘNG TỚI ĐỜI SỐNG CỦA BẠN."

@@ -22,6 +22,7 @@ from journalist import (
     format_clusters_context,
     get_tz,
 )
+from stock_watcher import collect_watchlist_report, format_watchlist_for_prompt
 from zalo_sender import (
     delete_zalo_bot_webhook,
     fetch_zalo_bot_info,
@@ -74,6 +75,13 @@ NEWS_KEYWORDS = (
     "hot nhất",
     "tiktok",
     "facebook",
+    "vea",
+    "scs",
+    "hpg",
+    "cổ phiếu",
+    "chứng khoán",
+    "vn-index",
+    "vnindex",
     "/news",
     "/tin",
     "/trend",
@@ -270,7 +278,12 @@ class BotSessionManager:
                     "⏳ Đang săn tin mới nhất từ các báo Việt Nam & Quốc tế cho bạn, chờ mình khoảng 15–20 giây nhé...",
                 )
                 clusters = self._get_or_hunt_clusters(force_refresh=True)
-                reply = compose_custom_digest(self.settings, clusters, text)
+                stock_text = ""
+                try:
+                    stock_text = format_watchlist_for_prompt(collect_watchlist_report())
+                except Exception as exc:
+                    logger.debug("Bỏ qua dữ liệu cổ phiếu khi trả lời nhanh: %s", exc)
+                reply = compose_custom_digest(self.settings, clusters, text, stock_report_text=stock_text)
                 history_user_text = text
             else:
                 reply = self._reply_conversational(chat_id, text)
@@ -384,6 +397,7 @@ def run_polling_loop(
 
     manager = BotSessionManager(settings)
     offset: int | None = None
+    _start_stock_alert_thread(settings, stop_event=stop_event)
 
     while stop_event is None or not stop_event.is_set():
         try:
@@ -520,9 +534,79 @@ def run_webhook_server(
         except Exception as exc:
             logger.warning("Không thể tự đăng ký Zalo Webhook (%s): %s", webhook_endpoint, exc)
 
+    _start_stock_alert_thread(settings)
+
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         logger.info("Đã dừng Webhook Server.")
     finally:
         server.server_close()
+
+
+def _start_stock_alert_thread(
+    settings: Settings,
+    stop_event: threading.Event | None = None,
+    interval_seconds: float = 1800.0,
+) -> None:
+    """Theo dõi chủ động VEA, SCS, HPG & VN-Index trong giờ giao dịch và báo ngay khi có biến động mạnh."""
+    if not (settings.zalo_bot_token and settings.zalo_chat_id):
+        return
+
+    def _watcher() -> None:
+        alerted_keys: set[str] = set()
+        tz = get_tz(settings.timezone)
+        target_chat = settings.zalo_chat_id.split(",")[0].strip()
+
+        while stop_event is None or not stop_event.is_set():
+            now = datetime.now(tz)
+            # Chỉ quét cảnh báo trong ngày làm việc (T2-T6, 09:00 - 15:30 giờ VN)
+            if now.weekday() < 5 and (9 <= now.hour <= 15):
+                today_key = now.strftime("%Y-%m-%d")
+                try:
+                    report = collect_watchlist_report(lookback_hours=6)
+                    alerts: list[str] = []
+
+                    vni = report["vnindex"]
+                    if vni.change_pct is not None and abs(vni.change_pct) >= 1.5:
+                        k = f"{today_key}:VNI:{round(vni.change_pct)}"
+                        if k not in alerted_keys:
+                            alerted_keys.add(k)
+                            alerts.append(
+                                f"• VN-Index biến động mạnh: {vni.price:,.2f} điểm ({vni.change_pct:+.2f}%)"
+                            )
+
+                    for q in report["quotes"]:
+                        if q.change_pct is not None and abs(q.change_pct) >= 3.0:
+                            k = f"{today_key}:{q.symbol}:{round(q.change_pct)}"
+                            if k not in alerted_keys:
+                                alerted_keys.add(k)
+                                alerts.append(
+                                    f"• Cổ phiếu {q.symbol} biến động mạnh: {q.price:,.2f} ({q.change_pct:+.2f}%)"
+                                )
+
+                    for sym, arts in (report.get("news") or {}).items():
+                        if sym == "MARKET":
+                            continue
+                        for art in arts[:2]:
+                            k = f"{today_key}:NEWS:{sym}:{art.title[:40]}"
+                            if k not in alerted_keys:
+                                alerted_keys.add(k)
+                                alerts.append(f"• Tin mới mã {sym}: {art.title}\n  {art.link}")
+
+                    if alerts:
+                        msg = (
+                            f"🚨 CẢNH BÁO CHỨNG KHOÁN & DANH MỤC ({now.strftime('%H:%M %d/%m')})\n\n"
+                            + "\n".join(alerts)
+                        )
+                        send_text_to_chat(settings, target_chat, msg)
+                except Exception as exc:
+                    logger.debug("Lỗi tạm khi quét cảnh báo cổ phiếu: %s", exc)
+
+            if stop_event is not None:
+                stop_event.wait(interval_seconds)
+            else:
+                time.sleep(interval_seconds)
+
+    threading.Thread(target=_watcher, daemon=True).start()
+    logger.info("Đã bật luồng theo dõi chủ động VEA, SCS, HPG & VN-Index.")
