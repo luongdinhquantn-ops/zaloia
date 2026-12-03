@@ -19,6 +19,7 @@ from hunter import StoryCluster, hunt_daily_news
 from journalist import (
     call_gemini_chat,
     compose_custom_digest,
+    compose_evening_digest,
     compose_stock_expert_brief,
     format_clusters_context,
     get_tz,
@@ -33,6 +34,7 @@ from zalo_sender import (
     delete_zalo_bot_webhook,
     fetch_zalo_bot_info,
     poll_zalo_bot_updates,
+    send_digest_to_zalo,
     send_text_to_chat,
     set_zalo_bot_webhook,
 )
@@ -488,6 +490,22 @@ def run_webhook_server(
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
+            if parsed.path in ("/cron/digest", "/cron/stock-brief"):
+                query = urllib.parse.parse_qs(parsed.query)
+                if not self._is_authorized_get(query):
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                target_fn = _run_scheduled_news_digest if parsed.path == "/cron/digest" else _run_scheduled_stock_brief
+                threading.Thread(target=target_fn, args=(settings,), daemon=True).start()
+                body = b'{"ok":true,"started":true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
             if parsed.path in ("/latest-image", "/latest-image/meta"):
                 query = urllib.parse.parse_qs(parsed.query)
                 if not self._is_authorized_get(query):
@@ -570,6 +588,7 @@ def run_webhook_server(
             logger.warning("Không thể tự đăng ký Zalo Webhook (%s): %s", webhook_endpoint, exc)
 
     _start_stock_alert_thread(settings)
+    _start_daily_schedule_thread(settings)
 
     try:
         server.serve_forever()
@@ -645,3 +664,80 @@ def _start_stock_alert_thread(
 
     threading.Thread(target=_watcher, daemon=True).start()
     logger.info("Đã bật luồng theo dõi chủ động VEA, SCS, HPG & VN-Index.")
+
+
+def _run_scheduled_news_digest(settings: Settings) -> None:
+    """Chạy bản tin tổng hợp 08:00 / 19:00 trên Render và gửi về Zalo."""
+    try:
+        sources = load_sources(settings.sources_path)
+        clusters = hunt_daily_news(
+            sources=sources,
+            lookback_hours=settings.lookback_hours,
+            max_per_region=max(10, settings.max_articles_to_ai // 2),
+        )
+        stock_text = ""
+        try:
+            stock_text = format_watchlist_for_prompt(collect_watchlist_report())
+        except Exception as exc:
+            logger.warning("Bỏ qua dữ liệu cổ phiếu trong bản tin định kỳ: %s", exc)
+        digest_text = compose_evening_digest(settings, clusters, stock_report_text=stock_text)
+        parts = send_digest_to_zalo(settings, digest_text)
+        logger.info("Đã gửi bản tin định kỳ qua Zalo (%d phần).", parts)
+    except Exception as exc:
+        logger.exception("Lỗi khi chạy bản tin định kỳ trên Render: %s", exc)
+
+
+def _run_scheduled_stock_brief(settings: Settings) -> None:
+    """Chạy bản tin phân tích chứng khoán 10:30 trên Render và gửi về Zalo."""
+    try:
+        sources = load_sources(settings.sources_path)
+        expert_report = collect_market_expert_report(lookback_hours=36)
+        expert_text = format_expert_report_for_prompt(expert_report)
+        clusters = hunt_daily_news(sources=sources, lookback_hours=24, max_per_region=8)
+        brief_text = compose_stock_expert_brief(settings, expert_text, news_clusters=clusters)
+        parts = send_digest_to_zalo(settings, brief_text)
+        logger.info("Đã gửi bản tin chứng khoán 10:30 qua Zalo (%d phần).", parts)
+    except Exception as exc:
+        logger.exception("Lỗi khi chạy bản tin chứng khoán 10:30 trên Render: %s", exc)
+
+
+def _start_daily_schedule_thread(
+    settings: Settings,
+    stop_event: threading.Event | None = None,
+) -> None:
+    """Lịch tự động nội bộ trên Render: 08:00, 10:30 (T2-T6), 19:00 giờ Việt Nam."""
+    if not (settings.zalo_bot_token and settings.zalo_chat_id):
+        return
+
+    def _scheduler() -> None:
+        tz = get_tz(settings.timezone)
+        sent_slots: set[str] = set()
+        while stop_event is None or not stop_event.is_set():
+            now = datetime.now(tz)
+            day = now.strftime("%Y-%m-%d")
+            hhmm = (now.hour, now.minute)
+
+            if hhmm in ((8, 0), (19, 0)):
+                slot = f"{day}:{now.hour:02d}:{now.minute:02d}"
+                if slot not in sent_slots:
+                    sent_slots.add(slot)
+                    logger.info("Tới giờ hẹn %s — bắt đầu gửi bản tin tổng hợp...", slot)
+                    threading.Thread(target=_run_scheduled_news_digest, args=(settings,), daemon=True).start()
+
+            if now.weekday() < 5 and hhmm == (10, 30):
+                slot = f"{day}:10:30"
+                if slot not in sent_slots:
+                    sent_slots.add(slot)
+                    logger.info("Tới giờ hẹn %s — bắt đầu gửi bản tin chứng khoán 10:30...", slot)
+                    threading.Thread(target=_run_scheduled_stock_brief, args=(settings,), daemon=True).start()
+
+            if len(sent_slots) > 30:
+                sent_slots.clear()
+
+            if stop_event is not None:
+                stop_event.wait(30.0)
+            else:
+                time.sleep(30.0)
+
+    threading.Thread(target=_scheduler, daemon=True).start()
+    logger.info("Đã bật lịch tự động trên Render: 08:00, 10:30 (T2-T6), 19:00 (%s).", settings.timezone)
