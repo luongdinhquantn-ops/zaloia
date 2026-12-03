@@ -19,10 +19,16 @@ from hunter import StoryCluster, hunt_daily_news
 from journalist import (
     call_gemini_chat,
     compose_custom_digest,
+    compose_stock_expert_brief,
     format_clusters_context,
     get_tz,
 )
-from stock_watcher import collect_watchlist_report, format_watchlist_for_prompt
+from stock_watcher import (
+    collect_market_expert_report,
+    collect_watchlist_report,
+    format_expert_report_for_prompt,
+    format_watchlist_for_prompt,
+)
 from zalo_sender import (
     delete_zalo_bot_webhook,
     fetch_zalo_bot_info,
@@ -98,6 +104,24 @@ HELP_TEXT = (
     "• \"Tin này ảnh hưởng gì tới thị trường?\"\n"
     "• Hoặc trò chuyện, hỏi đáp mọi chủ đề với mình!"
 )
+
+
+def is_stock_expert_request(text: str) -> bool:
+    """Nhận diện yêu cầu phân tích chuyên sâu thị trường chứng khoán & lọc mã đáng mua."""
+    low = text.strip().lower()
+    return any(
+        kw in low
+        for kw in (
+            "đáng mua",
+            "nên mua mã",
+            "phân tích thị trường",
+            "nhận định thị trường",
+            "phân tích chứng khoán",
+            "phân tích cổ phiếu",
+            "lọc cổ phiếu",
+            "/stock",
+        )
+    )
 
 
 def is_news_request(text: str) -> bool:
@@ -271,6 +295,17 @@ class BotSessionManager:
                 )
                 reply = self._reply_with_images(chat_id, msg_id, text, image_urls)
                 history_user_text = f"[Người dùng gửi {len(image_urls)} hình ảnh] {text or '(không có chú thích)'}"
+            elif is_stock_expert_request(text):
+                send_text_to_chat(
+                    self.settings,
+                    chat_id,
+                    "📊 Đang quét đồ thị 65 phiên (MA20, MA50, RSI14) và tin tức chứng khoán cho bạn, chờ khoảng 20 giây nhé...",
+                )
+                expert_report = collect_market_expert_report(lookback_hours=36)
+                expert_text = format_expert_report_for_prompt(expert_report)
+                clusters = self._get_or_hunt_clusters(force_refresh=False)
+                reply = compose_stock_expert_brief(self.settings, expert_text, news_clusters=clusters)
+                history_user_text = text
             elif is_news_request(text):
                 send_text_to_chat(
                     self.settings,

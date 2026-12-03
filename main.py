@@ -12,8 +12,18 @@ from datetime import datetime
 from bot_interactive import run_polling_loop, run_webhook_server
 from config import load_settings, load_sources
 from hunter import hunt_daily_news
-from journalist import compose_evening_digest, get_tz, save_digest_archive
-from stock_watcher import collect_watchlist_report, format_watchlist_for_prompt
+from journalist import (
+    compose_evening_digest,
+    compose_stock_expert_brief,
+    get_tz,
+    save_digest_archive,
+)
+from stock_watcher import (
+    collect_market_expert_report,
+    collect_watchlist_report,
+    format_expert_report_for_prompt,
+    format_watchlist_for_prompt,
+)
 from zalo_sender import fetch_zalo_bot_chat_ids, fetch_zalo_bot_info, send_digest_to_zalo
 
 logging.basicConfig(
@@ -61,6 +71,26 @@ def run_pipeline(dry_run: bool = False) -> tuple[str, str, str]:
     sent_parts = send_digest_to_zalo(settings, digest_text)
     logger.info("Hoàn tất gửi bản tin qua Zalo (%d phần).", sent_parts)
     return digest_text, str(md_path), str(html_path)
+
+
+def run_stock_brief(dry_run: bool = False) -> str:
+    """Chạy bản tin phân tích thị trường chứng khoán & lọc mã đáng mua lúc 10:30."""
+    settings = load_settings()
+    sources = load_sources(settings.sources_path)
+    logger.info("Bắt đầu quét đồ thị 65 phiên & tin tức chứng khoán...")
+
+    expert_report = collect_market_expert_report(lookback_hours=36)
+    expert_text = format_expert_report_for_prompt(expert_report)
+    clusters = hunt_daily_news(sources=sources, lookback_hours=24, max_per_region=8)
+
+    brief_text = compose_stock_expert_brief(settings, expert_text, news_clusters=clusters)
+    if dry_run:
+        print(brief_text)
+        return brief_text
+
+    sent_parts = send_digest_to_zalo(settings, brief_text)
+    logger.info("Hoàn tất gửi bản tin chứng khoán 10:30 qua Zalo (%d phần).", sent_parts)
+    return brief_text
 
 
 def discover_chat_id() -> None:
@@ -112,6 +142,7 @@ def main() -> int:
     group.add_argument("--dry-run", action="store_true", help="Chạy thử, lưu file và in ra màn hình (không gửi Zalo)")
     group.add_argument("--get-zalo-chat-id", action="store_true", help="Tìm ZALO_CHAT_ID từ tin nhắn gần nhất tới Zalo Bot")
     group.add_argument("--schedule", action="store_true", help="Chạy nền gửi tự động vào cuối ngày mỗi ngày")
+    group.add_argument("--stock-brief", action="store_true", help="Phân tích thị trường chứng khoán & lọc mã nền tảng tốt lúc 10:30")
     group.add_argument("--bot", action="store_true", help="Chạy Bot Zalo tương tác 2 chiều (polling liên tục)")
     group.add_argument("--webhook", action="store_true", help="Chạy Webhook Server cho Bot Zalo 2 chiều (Cloud 24/7)")
     parser.add_argument("--port", type=int, default=int(os.getenv("PORT", "8080")), help="Cổng HTTP cho --webhook")
@@ -126,6 +157,8 @@ def main() -> int:
         run_pipeline(dry_run=False)
     elif args.schedule:
         start_scheduler()
+    elif args.stock_brief:
+        run_stock_brief(dry_run=False)
     elif args.bot:
         run_polling_loop(load_settings())
     elif args.webhook:

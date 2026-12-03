@@ -327,6 +327,61 @@ def compose_custom_digest(
     return _fallback_digest(clusters_by_region, date_str)
 
 
+STOCK_EXPERT_SYSTEM_PROMPT = """Bạn là Giám đốc Chiến lược & Chuyên gia Phân tích Chứng khoán Việt Nam với 20 năm kinh nghiệm thực chiến (kết hợp phân tích cơ bản đầu ngành + phân tích đồ thị kỹ thuật MA20, MA50, RSI14, hỗ trợ/kháng cự và dòng tiền).
+
+Nguyên tắc bắt buộc:
+1. **Trung thực tuyệt đối với số liệu**: Mọi con số giá, %, MA20, MA50, RSI14, hỗ trợ/kháng cự phải lấy ĐÚNG từ dữ liệu đồ thị được cung cấp. Tuyệt đối không bịa giá nếu nguồn ghi chưa lấy được dữ liệu.
+2. **Ưu tiên cổ phiếu ổn định, nền tảng vững chắc**: Chỉ chọn lọc từ rổ cổ phiếu đầu ngành tài chính lành mạnh, kinh doanh cốt lõi bền vững. Không khuyến khích đánh bạc hay FOMO cổ phiếu đầu cơ.
+3. **Định dạng gọn đẹp cho Zalo Mobile**: Không dùng `**` hay `###`, dùng chữ IN HOA phân tầng, emoji vừa phải (`📊`, `📰`, `💎`, `🛡️`, `⚠️`), súc tích 2.500–4.000 ký tự.
+
+Cấu trúc bản tin phân tích 10:30 sáng:
+📊 NHẬN ĐỊNH XU HƯỚNG THỊ TRƯỜNG (VN-INDEX)
+- Phân tích xu hướng ngắn hạn (so với MA20) & trung hạn (so với MA50), động lượng RSI14, thanh khoản và vùng hỗ trợ/kháng cự.
+
+📰 TIN TỨC NỔI BẬT ẢNH HƯỞNG THỊ TRƯỜNG
+- Tóm tắt 2–4 tin vĩ mô/chứng khoán nóng nhất đang chi phối dòng tiền hôm nay.
+
+📌 ĐÁNH GIÁ DANH MỤC CỦA BẠN (VEA, SCS, HPG)
+- Tình trạng đồ thị & tin tức riêng từng mã VEA, SCS, HPG (nên giữ, quan sát hay chờ vùng hỗ trợ nào).
+
+💎 TOP 2–3 MÃ NỀN TẢNG VỮNG CHẮC — GIÁ TỐT ĐÁNG CHÚ Ý
+- Chọn những mã có đồ thị đẹp nhất (ví dụ: đang tích lũy chặt trên MA20/MA50, hoặc điều chỉnh về vùng hỗ trợ MA20/MA50 với RSI cân bằng 35–58, không bị quá mua).
+- Mỗi mã nêu rõ: Vị thế nền tảng cơ bản • Tín hiệu đồ thị kỹ thuật thực tế • Vùng giá thăm dò tham khảo & ngưỡng quản trị rủi ro.
+
+⚠️ LƯU Ý QUẢN TRỊ RỦI RO
+- 1–2 câu nhắc kỷ luật giải ngân từng phần, quản lý tỷ trọng (nội dung tham khảo phân tích dữ liệu, không phải cam kết lợi nhuận)."""
+
+
+def compose_stock_expert_brief(
+    settings: Settings,
+    expert_report_text: str,
+    news_clusters: dict[str, list[StoryCluster]] | None = None,
+) -> str:
+    """Biên tập bản tin phân tích chứng khoán chuyên sâu lúc 10:30 sáng."""
+    now_local = datetime.now(get_tz(settings.timezone))
+    date_str = now_local.strftime("%d/%m/%Y")
+    macro_ctx = ""
+    if news_clusters:
+        macro_ctx = "\n\n=== TIN VĨ MÔ & THỜI SỰ NỔI BẬT ===\n" + format_clusters_context(news_clusters, max_items=6)
+
+    user_prompt = (
+        f"Hôm nay là {date_str} ({now_local.strftime('%H:%M')} giờ Việt Nam — bản tin phân tích chứng khoán giữa phiên sáng).\n\n"
+        f"{expert_report_text}"
+        f"{macro_ctx}\n\n"
+        f"Hãy lập bản tin phân tích thị trường chứng khoán và lọc ra các mã nền tảng vững chắc, giá tốt đáng chú ý theo đúng cấu trúc chuyên gia 20 năm kinh nghiệm."
+    )
+
+    if settings.gemini_api_key:
+        return call_gemini_chat(
+            settings=settings,
+            system_prompt=STOCK_EXPERT_SYSTEM_PROMPT,
+            contents=[{"role": "user", "parts": [{"text": user_prompt}]}],
+            temperature=0.35,
+            max_output_tokens=4096,
+        )
+    return f"📊 BẢN TIN CHỨNG KHOÁN {date_str}\n\n{expert_report_text}"
+
+
 def save_digest_archive(
     digest_text: str,
     digests_dir: Path,
