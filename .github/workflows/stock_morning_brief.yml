@@ -1,0 +1,31 @@
+name: Stock Expert Morning Brief (10:30 VN)
+
+on:
+  schedule:
+    # 03:30 UTC Thứ 2 - Thứ 6 = 10:30 sáng giờ Việt Nam (UTC+7)
+    - cron: '30 3 * * 1-5'
+  workflow_dispatch:
+
+jobs:
+  send-stock-brief:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Analyze market, charts, and send to Zalo
+        env:
+          AI_PROVIDER: gemini
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: gemini-3.8-flash
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ZALO_MODE: bot
+          ZALO_BOT_TOKEN: ${{ secrets.ZALO_BOT_TOKEN }}
+          ZALO_CHAT_ID: ${{ secrets.ZALO_CHAT_ID }}
+          TIMEZONE: Asia/Ho_Chi_Minh
+        run: python main.py --stock-brief
